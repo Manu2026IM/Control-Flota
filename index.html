@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="UTF-8"/>
@@ -637,11 +637,14 @@ const PAGE_SIZE = 25;
 // ════════════════════════════════════════════
 function parseDate(v) {
   if (!v) return null;
-  if (/^\d{2}-\d{2}-\d{4}$/.test(v)) {
-    const [d, m, y] = v.split('-');
+  const s = String(v).trim();
+  if (/^\d{2}-\d{2}-\d{4}$/.test(s)) {
+    const [d, m, y] = s.split('-');
     return new Date(y, m - 1, d);
   }
-  const dt = new Date(v);
+  // Limpia comentarios de zona horaria en español como "(hora de verano de Chile)" que rompen Safari/iOS/móviles
+  const clean = s.replace(/\s*\([^)]*\)/, '').trim();
+  const dt = new Date(clean);
   return isNaN(dt.getTime()) ? null : dt;
 }
 
@@ -658,6 +661,71 @@ function formatDateDisplay(d) {
 }
 
 // ════════════════════════════════════════════
+//  NORMALIZADOR DE REGISTROS (A PRUEBA DE CAMBIOS EN HEADERS DE GOOGLE SHEETS)
+// ════════════════════════════════════════════
+function normalizeRow(r) {
+  if (!r) return null;
+  const findVal = (keys) => {
+    for (const k of keys) {
+      if (r[k] !== undefined && r[k] !== null && String(r[k]).trim() !== '') return String(r[k]).trim();
+    }
+    // Búsqueda insensible a mayúsculas, minúsculas y tildes
+    for (const k of keys) {
+      const cleanK = k.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+      for (const rk in r) {
+        const cleanRk = rk.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+        if (cleanK === cleanRk && r[rk] !== undefined && r[rk] !== null && String(r[rk]).trim() !== '') {
+          return String(r[rk]).trim();
+        }
+      }
+    }
+    return '';
+  };
+
+  const diasRaw = findVal(['DIAS DETENCIÓN', 'DIAS DETENCION', 'DIAS']);
+  let diasNum = 0;
+  const match = diasRaw.match(/\d+(\.\d+)?/);
+  if (match) {
+    diasNum = parseFloat(match[0]);
+  }
+
+  const row = {
+    _raw: r,
+    'N° Solicitud': findVal(['N° SOLICITUD', 'N° Solicitud', 'NUMERO', 'SOLICITUD', 'ID']),
+    'Fecha de ingreso': findVal(['FECHA INGRESO', 'Fecha de ingreso', 'INGRESO', 'F. INGRESO']),
+    'Fecha de Retiro': findVal(['FECHA RETIRO', 'Fecha de Retiro', 'RETIRO', 'F. RETIRO']),
+    'DIAS DETENCIÓN': diasRaw,
+    _diasNum: diasNum,
+    'Estado': findVal(['ESTADO', 'Estado']),
+    'Patente': findVal(['PATENTE', 'Patente', 'PAT']),
+    'Empresa de mantencion': findVal(['TALLER', 'Empresa de mantencion', 'EMPRESA', 'TALLER DE MANTENCION']),
+    'Supervisor solicitante': findVal(['SUPERVISOR SOLICITANTE', 'Supervisor solicitante', 'SUPERVISOR']),
+    'Kilometraje': findVal(['KILOMETRAJE', 'Kilometraje', 'KM']),
+    'Det. Ultima mantencion': findVal(['DET.ULTIMA MANTENCION', 'Det. Ultima mantencion', 'ULTIMA MANTENCION']),
+    'Conductor': findVal(['CONDUCTOR', 'Conductor', 'CHOFER']),
+    'Tipo de Registro': findVal(['TIPO DE TRABAJO', 'Tipo de Registro', 'TIPO', 'TRABAJO']),
+    'Movil de remplazo': findVal(['MOVIL DE REEMPLAZO', 'Movil de remplazo', 'REEMPLAZO']),
+    'Motivo': findVal(['MOTIVO', 'Motivo', 'DETALLE']),
+    'Area': findVal(['AREA', 'Area', 'ÁREA', 'Área']),
+    'LP': findVal(['LP', 'Lp']),
+    'Estado de Documentacion': findVal(['ESTADO DE DOCUMENTOS', 'Estado de Documentacion', 'DOCUMENTACION', 'DOCUMENTOS']),
+    'Observación': findVal(['OBSERVACION', 'Observación', 'OBSERVACIONES', 'Observaciones'])
+  };
+
+  // Alias para compatibilidad total
+  row['TALLER'] = row['Empresa de mantencion'];
+  row['TIPO DE TRABAJO'] = row['Tipo de Registro'];
+  row['AREA'] = row['Area'];
+  row['PATENTE'] = row['Patente'];
+  row['ESTADO'] = row['Estado'];
+  row['FECHA INGRESO'] = row['Fecha de ingreso'];
+  row['FECHA RETIRO'] = row['Fecha de Retiro'];
+  row['N° SOLICITUD'] = row['N° Solicitud'];
+
+  return row;
+}
+
+// ════════════════════════════════════════════
 //  FETCH EN VIVO DESDE GOOGLE APPS SCRIPT
 // ════════════════════════════════════════════
 async function fetchLive(manual = false) {
@@ -666,9 +734,9 @@ async function fetchLive(manual = false) {
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Error al leer datos');
 
-    rawRecords = (data.records || []).filter(r =>
-      r['N° Solicitud'] || r['Patente'] || r['Fecha de ingreso']
-    );
+    rawRecords = (data.records || [])
+      .map(normalizeRow)
+      .filter(r => r && (r['N° Solicitud'] || r['Patente'] || r['Fecha de ingreso'] || r['Estado']));
 
     populateDropdowns();
     applyGlobalFilters();
@@ -750,7 +818,7 @@ function applyGlobalFilters() {
       } else if (customFilter.type === 'TIPO') {
         if ((r['Tipo de Registro']||'').trim() !== customFilter.val) return false;
       } else if (customFilter.type === 'DIAS_DET') {
-        const n = parseFloat(r['DIAS DETENCIÓN']);
+        const n = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : parseFloat(r['DIAS DETENCIÓN']);
         if (isNaN(n) || n <= 0) return false;
       }
     }
@@ -791,7 +859,7 @@ function calculateAndRender() {
   let sumaDiasColumna = 0;
 
   filteredRecords.forEach(r => {
-    const dVal = parseFloat(r['DIAS DETENCIÓN']);
+    const dVal = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : (parseFloat(r['DIAS DETENCIÓN']) || 0);
     if (!isNaN(dVal) && dVal >= 0) sumaDiasColumna += dVal;
 
     const fi = parseDate(r['Fecha de ingreso']);
@@ -826,7 +894,7 @@ function calculateAndRender() {
   const proc = filteredRecords.filter(r => (r['Estado']||'').toUpperCase().includes('PROCESO')).length;
   const otros = Math.max(0, totalRegistros - term - proc);
 
-  const diasDetList = filteredRecords.map(r => parseFloat(r['DIAS DETENCIÓN'])).filter(n => !isNaN(n) && n >= 0);
+  const diasDetList = filteredRecords.map(r => (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : parseFloat(r['DIAS DETENCIÓN'])).filter(n => !isNaN(n) && n >= 0);
   const diasPromDet = diasDetList.length ? (diasDetList.reduce((a,b)=>a+b,0) / diasDetList.length).toFixed(1).replace('.', ',') : '0';
 
   document.getElementById('st-total').textContent = totalRegistros;
@@ -863,7 +931,7 @@ function calculateAndRender() {
   document.getElementById('kpi-ingresos-perm').textContent = permProm;
 
   const rapido = filteredRecords.filter(r => {
-    const d = parseFloat(r['DIAS DETENCIÓN']);
+    const d = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : parseFloat(r['DIAS DETENCIÓN']);
     return !isNaN(d) && d <= 1;
   }).length;
   const rapidoPct = totalRegistros > 0 ? Math.round((rapido / totalRegistros) * 100) : 0;
@@ -1015,7 +1083,7 @@ function renderMonthChart() {
   const monthSums = { AGO: { name: 'Ago', dias: 0 }, SEP: { name: 'Sep', dias: 0 }, OCT: { name: 'Oct', dias: 0 }, NOV: { name: 'Nov', dias: 0 } };
 
   filteredRecords.forEach(r => {
-    const d = parseFloat(r['DIAS DETENCIÓN']);
+    const d = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : (parseFloat(r['DIAS DETENCIÓN']) || 0);
     const fi = parseDate(r['Fecha de ingreso']);
     if (fi && !isNaN(d) && d > 0) {
       const m = fi.getMonth();
@@ -1054,7 +1122,7 @@ function renderHorizontalBars() {
   const tallerDays = {};
   filteredRecords.forEach(r => {
     const t = (r['Empresa de mantencion']||'Sin definir').trim();
-    const d = parseFloat(r['DIAS DETENCIÓN']) || 0;
+    const d = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : (parseFloat(r['DIAS DETENCIÓN']) || 0);
     tallerDays[t] = (tallerDays[t] || 0) + d;
   });
   renderBarSection('bars-taller', tallerDays, 'TALLER');
@@ -1063,7 +1131,7 @@ function renderHorizontalBars() {
   const areaDays = {};
   filteredRecords.forEach(r => {
     const a = (r['Area']||'Sin definir').trim();
-    const d = parseFloat(r['DIAS DETENCIÓN']) || 0;
+    const d = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : (parseFloat(r['DIAS DETENCIÓN']) || 0);
     areaDays[a] = (areaDays[a] || 0) + d;
   });
   renderBarSection('bars-area', areaDays, 'AREA');
@@ -1072,7 +1140,7 @@ function renderHorizontalBars() {
   const tipoDays = {};
   filteredRecords.forEach(r => {
     const s = (r['Tipo de Registro']||'Sin definir').trim();
-    const d = parseFloat(r['DIAS DETENCIÓN']) || 0;
+    const d = (r._diasNum !== undefined && !isNaN(r._diasNum)) ? r._diasNum : (parseFloat(r['DIAS DETENCIÓN']) || 0);
     tipoDays[s] = (tipoDays[s] || 0) + d;
   });
   renderBarSection('bars-tipo', tipoDays, 'TIPO');
@@ -1250,3 +1318,4 @@ fetchLive();
 </script>
 </body>
 </html>
+
